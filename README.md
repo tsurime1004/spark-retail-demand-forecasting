@@ -13,17 +13,17 @@ Apache Spark로 Walmart M5 일별 판매량에 기상, 경제지표, 휘발유 �
 | 출처 | 사용할 데이터 |
 | --- | --- |
 | [Walmart M5 Forecasting – Accuracy](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data) | 상품·매장별 일 판매량, 달력, 주별 판매 가격. 전체 판매 파일의 일별 변환 기준으로 30,490개 시계열 × 1,941일 = 59,181,090행을 예상한다. |
-| [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api) | 매장 또는 대표 지점의 과거 기온, 강수량 후보 |
-| [FRED/ALFRED](https://fred.stlouisfed.org/docs/api/fred/realtime_period.html) | CPI, 실업률 후보와 과거 시점에 공개된 값의 이력 |
-| [EIA Weekly Retail Gasoline Prices](https://www.eia.gov/dnav/pet/pet_pri_gnd_dcus_nus_w.htm) | 주간 일반 휘발유 소매가격과 발표 시점 |
+| [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api) | 주별 대표 도시 3개의 동일 가중치 평균, ERA5-Land 기온과 ERA5 강수량 |
+| [FRED/ALFRED](https://fred.stlouisfed.org/docs/api/fred/realtime_period.html) | 주 실업률과 전국 CPI, 기준 시점의 ALFRED 빈티지 |
+| [EIA Weekly Retail Gasoline Prices](https://www.eia.gov/dnav/pet/pet_pri_gnd_dcus_nus_w.htm) | CA·TX·WI를 각각 PADD 5·3·2로 연결한 주간 가격 및 당시 공개 증빙 |
 
 ## 실험 계획
 
-- Spark DataFrame으로 일별 판매 테이블을 구성하고 외부 데이터 결합 전후의 키 유일성, 행 수, 결측률을 확인한다.
-- 하나의 공통 예측 기준 시점에서 다음 날부터 28일째까지 상품·매장별 일별 판매량을 예측한다. 모델 A~E는 각각 기본, 기본+기상, 기본+경제지표, 기본+유가, 전체 결합이며 같은 학습 데이터와 평가 조건을 적용한다.
-- 예측 기준 시점 이후의 실제 판매량, 기상 관측값, 경제지표 및 유가 정보는 28일 전체의 입력에서 제외한다. 외부 변수의 미래 가용성과 대응 방법은 데이터 확보 후 검토한다.
-- CSV·Parquet, 조인 전략, 읽기·셔플 파티션, 캐시 및 데이터 규모를 통제된 조건에서 반복 측정한다. 실행 시간과 입력·셔플·디스크 사용량을 함께 기록한다.
-- 현재 단계는 저장소 초기화다. 59,181,090행은 원본 파일 구조를 바탕으로 한 계산값이며 실측 행 수와 실험 결과는 이후 작업에서 기록한다.
+- 전체 Spark DataFrame ETL 목표는 59,181,090행이다. 판매량을 Wide에서 Long으로 펼쳐 달력과 차원을 Left Join하고 Parquet으로 저장한다. 모델 학습 규모는 소규모 실행 이후 별도로 정한다.
+- 학습은 2011-01-29~2016-03-27, 검증은 2016-03-28~2016-04-24, 시험은 2016-04-25~2016-05-22다. 검증과 시험은 직전 기준일에서 다음 28일의 일별 판매량을 예측한다.
+- 계절 순진 예측과 모델 A~E(공통, 기상 추가, 경제 추가, 유가 추가, 전체 결합)를 MAE·RMSE·WAPE로 비교한다. A~E의 학습·평가 키와 탐색 예산을 통일하고 GBTRegressor를 우선 검토한다.
+- 후향적 실험에서 기준일까지의 기상 재분석만 사용한다. 경제·유가는 당시 공개가 입증된 기준 시점의 마지막 가용값을 28일 동안 유지한다. 이후 실제 판매량·기상·상품 가격 및 이후 공개·개정된 경제·유가는 입력에서 제외한다.
+- CSV·Parquet, 일반·Broadcast Join, 셔플 파티션 4·8·16·32, 캐시 유·무, 입력 규모 10·50·100%를 요인별로 최소 3회 반복 비교한다. 현재 단계는 상세 설계이며 ETL과 학습·성능 실행 결과는 아직 없다.
 
 ## 개발 환경
 
@@ -31,4 +31,4 @@ Windows WSL2의 Ubuntu 24.04에서 기존 `~/pyspark-env`를 사용한다. Pytho
 
 초기 Spark 설정은 `local[8]`, `spark.driver.memory=12g`, `spark.sql.shuffle.partitions=32`, `spark.sql.adaptive.enabled=true`다.
 
-[전체 연구 계획](docs/project_plan.md)
+[전체 연구 계획](docs/project_plan.md) · [상세 파이프라인 설계](docs/pipeline_design.md)
