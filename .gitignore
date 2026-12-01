@@ -221,3 +221,39 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# 프로젝트 데이터와 빈 디렉터리 표시 파일
+/data/raw/*
+!/data/raw/.gitkeep
+/data/interim/*
+!/data/interim/.gitkeep
+/data/processed/*
+!/data/processed/.gitkeep
+
+# 로컬 인증 정보와 가상환경
+.env.*
+!.env.example
+.aws/
+.kaggle/
+kaggle.json
+.netrc
+credentials.json
+secrets.json
+secrets/
+*.pem
+*.key
+pyspark-env/
+
+# Spark 로컬 산출물
+spark-warehouse/
+spark-events/
+spark-logs/
+spark-tmp/
+spark-local/
+spark-[0-9a-f]*-*/
+blockmgr-*/
+metastore_db/
+derby.log
+*.crc
+_temporary/
+_SUCCESS
