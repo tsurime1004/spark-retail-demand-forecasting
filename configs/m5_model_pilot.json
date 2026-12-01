@@ -1,0 +1,8 @@
+{
+  "spark": {"master": "local[8]", "driver_memory": "12g", "shuffle_partitions": 32, "aqe": true},
+  "gbt": {"maxIter": 10, "maxDepth": 4, "stepSize": 0.1, "subsamplingRate": 1.0, "seed": 42, "maxBins": 32},
+  "excluded_features": ["item_id"],
+  "fuel_nulls": {"fuel_price": -1.0, "fuel_observation_age_days": -1.0, "fuel_release_age_days": -1.0},
+  "max_model_seconds": 600,
+  "max_run_seconds": 3600
+}
