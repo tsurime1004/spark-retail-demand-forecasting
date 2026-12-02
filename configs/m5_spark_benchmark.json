@@ -1,0 +1,24 @@
+{
+  "experiment": "task06_m5_spark_benchmark",
+  "repeats": 3,
+  "order_seed": 42,
+  "spark": {"master": "local[8]", "driver_memory": "12g", "shuffle_partitions": 64, "aqe": true},
+  "sources": {
+    "10": {"path": "data/processed/task032_a_blocks", "wide": "data/interim/task032_a_blocks/wide", "rows": 5918109, "series": 3049},
+    "50": {"path": "data/processed/task032_b", "wide": "data/interim/task032_b/wide", "rows": 29590545, "series": 15245},
+    "100": {"path": "data/processed/m5_history_task032", "wide": "data/interim/task032_c/wide", "rows": 59181090, "series": 30490}
+  },
+  "protected_prediction": "data/processed/task053_final",
+  "format_scale": "100",
+  "format_files": 12,
+  "shuffle_partitions": [4, 8, 16, 32, 64, 96],
+  "local_threads": [1, 4, 8, 16],
+  "local_scale": "50",
+  "cache_scale": "50",
+  "cache_reuses": 3,
+  "min_start_free_gib": 30,
+  "max_trial_seconds": 240,
+  "max_suite_seconds": 1200,
+  "max_total_seconds": 3600,
+  "estimated_seconds": {"prepare": 180, "A": 360, "B": 180, "C": 240, "E": 100, "F": 240, "D": 120}
+}
