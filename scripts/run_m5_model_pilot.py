@@ -1,5 +1,6 @@
 """Run the Stage A or B validation-only Spark MLlib pilot."""
 import argparse
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -17,8 +18,9 @@ from pyspark.sql import functions as F
 
 from scripts.run_m5_etl import GIB, monitor, new_path
 from scripts.summarize_m5_etl import event_metrics
-from src.features.m5_features import KEY
+from src.features.m5_features import KEY, VALIDATION
 from src.models.m5_pilot import assembler, compare, evaluate, fit_preprocessor, join_examples, model_columns, predictions
+from src.models.m5_validation import check_origin
 from src.preprocessing.m5_etl import require_unique
 from src.preprocessing.spark_session import create_spark
 
@@ -90,8 +92,8 @@ def metrics_by_model(events, names):
     return results
 
 
-def score_and_save(frame, validation, location):
-    if (require_unique(frame, KEY, "validation predictions") != 8400
+def score_and_save(frame, validation, location, series_count):
+    if (require_unique(frame, KEY, "validation predictions") != series_count * 28
             or frame.join(validation.select(*KEY), KEY, "left_anti").limit(1).count()
             or frame.filter("prediction IS NULL OR isnan(raw_prediction) OR abs(raw_prediction) = double('Infinity')")
             .limit(1).count()):
@@ -100,23 +102,24 @@ def score_and_save(frame, validation, location):
     results = {"overall": overall}
     for group in ("horizon", "state_id", "cat_id"):
         results[group] = [row.asDict() for row in evaluate(frame, group).orderBy(group).collect()]
-    if len(results["horizon"]) != 28 or any(row["rows"] != 300 for row in results["horizon"]):
+    if len(results["horizon"]) != 28 or any(row["rows"] != series_count for row in results["horizon"]):
         raise ValueError("Invalid validation horizon coverage")
     frame.coalesce(1).write.mode("errorifexists").parquet(str(location / "predictions"))
     results["prediction_bytes"] = directory_bytes(location / "predictions")
     return results
 
 
-def run_model(name, columns, categorical, params, encoded_train, encoded_valid, valid, fitted, output):
+def run_model(name, columns, categorical, params, encoded_train, encoded_valid, valid, fitted, output,
+              validation_origin, series_count):
     output.mkdir()
     start = monotonic()
     if name == "SeasonalNaive":
-        prediction = predictions(valid, "baseline_sales").persist(StorageLevel.MEMORY_AND_DISK)
+        prediction = predictions(valid, "baseline_sales", validation_origin).persist(StorageLevel.MEMORY_AND_DISK)
         try:
             prediction.count()
             elapsed_prediction = monotonic() - start
             start = monotonic()
-            return score_and_save(prediction, valid, output) | {
+            return score_and_save(prediction, valid, output, series_count) | {
                 "predict_seconds": elapsed_prediction, "evaluate_save_seconds": monotonic() - start}
         finally:
             prediction.unpersist(blocking=True)
@@ -137,18 +140,18 @@ def run_model(name, columns, categorical, params, encoded_train, encoded_valid, 
         fit_seconds = monotonic() - start
         train.unpersist(blocking=True)
         start = monotonic()
-        prediction = predictions(model.transform(valid_vectors), "prediction").persist(StorageLevel.MEMORY_AND_DISK)
+        prediction = predictions(model.transform(valid_vectors), "prediction", validation_origin).persist(StorageLevel.MEMORY_AND_DISK)
         prediction.agg(F.sum("raw_prediction")).first()
         predict_seconds = monotonic() - start
         start = monotonic()
-        scores = score_and_save(prediction, valid, output)
+        scores = score_and_save(prediction, valid, output, series_count)
         evaluate_save_seconds = monotonic() - start
         start = monotonic()
         model_path = output / "model"
         PipelineModel([*fitted.stages, vectorizer, model]).save(str(model_path))
         loaded = PipelineModel.load(str(model_path))
         before = prediction.select(*KEY, "raw_prediction")
-        after = predictions(loaded.transform(valid), "prediction").select(*KEY, "raw_prediction")
+        after = predictions(loaded.transform(valid), "prediction", validation_origin).select(*KEY, "raw_prediction")
         if after.exceptAll(before).limit(1).count() or before.exceptAll(after).limit(1).count():
             raise ValueError("Reloaded model predictions changed")
         return scores | {"training_seconds": fit_seconds, "vector_seconds": vector_seconds,
@@ -161,25 +164,37 @@ def run_model(name, columns, categorical, params, encoded_train, encoded_valid, 
             prediction.unpersist(blocking=True)
 
 
-def run(spark, stage, output, config, active):
+def run(spark, stage, output, config, active, *, source=None, series_count=300, train_origins=None,
+        validation_origin=VALIDATION, sequence=None, partitions=8, fuel_common=False):
     begin = monotonic()
     spec = json.loads(Path("configs/m5_features.json").read_text())
     models = model_columns(spec, config["excluded_features"])
     columns = list(dict.fromkeys(col for model in models.values() for col in model))
     categorical = [col for col in spec["categorical"] if col in columns]
-    expected, sequence = STAGES[stage]
-    source = OUTPUT / f"task04_stage_{stage.lower()}"
+    check_origin(validation_origin)
+    if source is None:
+        source = OUTPUT / f"task04_stage_{stage.lower()}"
+        expected, default_sequence = STAGES[stage]
+        sequence = sequence or default_sequence
+        train_origins = expected // (series_count * 28)
+    cache = StorageLevel.DISK_ONLY if series_count > 3049 else StorageLevel.MEMORY_AND_DISK
     joined = join_examples(spark.read.parquet(str(source / "features")),
-                           spark.read.parquet(str(source / "labels")), columns)
-    joined = joined.repartition(8, *KEY).sortWithinPartitions(*KEY).persist(StorageLevel.MEMORY_AND_DISK)
-    counts = {row.split: row["count"] for row in joined.groupBy("split").count().collect()}
-    if counts != {"train": expected, "validation": 8400}:
+                           spark.read.parquet(str(source / "labels")), columns, validation_origin, fuel_common)
+    joined = joined.repartition(partitions, *KEY).sortWithinPartitions(*KEY).persist(cache)
+    groups = {row.split: row for row in joined.groupBy("split").agg(
+        F.count("*").alias("rows"), F.countDistinct("origin_date").alias("origins"),
+        F.countDistinct("store_id", "item_id").alias("series"),
+        F.sum("fuel_missing").alias("fuel_missing_rows")).collect()}
+    counts = {name: row.rows for name, row in groups.items()}
+    if (counts != {"train": series_count * train_origins * 28, "validation": series_count * 28}
+            or groups["train"].origins != train_origins
+            or any(row.series != series_count for row in groups.values())):
         raise ValueError(f"Unexpected pilot split: {counts}")
     item_count = joined.filter("split = 'train'").select("item_id").distinct().count()
     load_seconds = monotonic() - begin
     start = monotonic()
     fitted, levels = fit_preprocessor(joined, categorical, config["fuel_nulls"], config["gbt"]["maxBins"])
-    encoded = fitted.transform(joined).persist(StorageLevel.MEMORY_AND_DISK)
+    encoded = fitted.transform(joined).persist(cache)
     encoded_splits = {row.split: row["count"] for row in encoded.groupBy("split").count().collect()}
     if encoded_splits != counts or encoded.select(*KEY, "split").exceptAll(joined.select(*KEY, "split")).limit(1).count():
         raise ValueError("Preprocessing changed pilot keys")
@@ -187,12 +202,20 @@ def run(spark, stage, output, config, active):
                       "OR imputed_fuel_price IS NULL OR imputed_fuel_observation_age_days IS NULL "
                       "OR imputed_fuel_release_age_days IS NULL").limit(1).count():
         raise ValueError("Fuel missing-value encoding failed")
+    if series_count > 300:
+        valid = joined.filter("split = 'validation'").persist(StorageLevel.MEMORY_AND_DISK)
+        valid.count()
+        joined.unpersist(blocking=True)
+    else:
+        valid = joined.filter("split = 'validation'")
     encoding_seconds = monotonic() - start
-    valid = joined.filter("split = 'validation'")
     encoded_train = encoded.filter("split = 'train'")
     encoded_valid = encoded.filter("split = 'validation'")
     report = {"stage": stage, "config": config, "counts": counts, "levels": levels, "item_count": item_count,
-              "load_seconds": load_seconds, "encoding_seconds": encoding_seconds, "models": {}}
+              "load_seconds": load_seconds, "encoding_seconds": encoding_seconds, "models": {},
+              "validation_origin": validation_origin.isoformat(), "train_origins": train_origins,
+              "series": series_count, "input": str(source), "series_partitions": partitions,
+              "fuel_common": fuel_common, "train_fuel_missing_rows": groups["train"].fuel_missing_rows}
     for name in ["SeasonalNaive", *sequence]:
         print(f"Starting {name}", flush=True)
         spark.sparkContext.setJobGroup(name, f"pilot {name}", interruptOnCancel=True)
@@ -200,7 +223,7 @@ def run(spark, stage, output, config, active):
         active["segment"] = segment
         try:
             result = run_model(name, models.get(name), categorical, config["gbt"],
-                               encoded_train, encoded_valid, valid, fitted, output / name)
+                               encoded_train, encoded_valid, valid, fitted, output / name, validation_origin, series_count)
             result["pipeline_seconds"] = monotonic() - segment["start"]
             result["jvm_sampled_rss_kib"] = segment.get("jvm_sampled_rss_kib")
             report["models"][name] = result
@@ -213,16 +236,37 @@ def run(spark, stage, output, config, active):
         result["vs_baseline"] = compare(result["overall"], report["models"]["SeasonalNaive"]["overall"])
         result["vs_model_a"] = compare(result["overall"], report["models"]["A"]["overall"])
     encoded.unpersist(blocking=True)
+    valid.unpersist(blocking=True)
     joined.unpersist(blocking=True)
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=STAGES, required=True)
+    parser.add_argument("--stage", choices="ABCDE", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--series", type=int, default=300)
+    parser.add_argument("--origins", type=int)
+    parser.add_argument("--validation-origin", type=date.fromisoformat, default=VALIDATION)
+    parser.add_argument("--models", choices=("AE", "ABCDE", "AEBCD", "ADE"))
+    parser.add_argument("--candidate", choices="1234")
+    parser.add_argument("--partitions", type=int, default=8)
+    parser.add_argument("--shuffle", type=int)
+    parser.add_argument("--fuel-common", action="store_true")
     args = parser.parse_args()
+    if args.source and (not args.origins or not args.models):
+        parser.error("--source requires --origins and --models")
+    if args.stage not in STAGES and not args.source:
+        parser.error("Stages C, D and E require --source")
+    check_origin(args.validation_origin)
     config = json.loads(Path("configs/m5_model_pilot.json").read_text())
+    if args.candidate:
+        validation = json.loads(Path("configs/m5_model_validation.json").read_text())
+        config["gbt"].update(validation["candidates"][args.candidate])
+        config.update({k: validation[k] for k in ("max_model_seconds", "max_run_seconds")})
+    if args.shuffle:
+        config["spark"]["shuffle_partitions"] = args.shuffle
     new_path(args.output, OUTPUT)
     host = Path("/mnt/c")
     if min(shutil.disk_usage(OUTPUT).free, shutil.disk_usage(host).free if host.is_mount() else float("inf")) < 30 * GIB:
@@ -242,7 +286,9 @@ def main():
     for worker in workers:
         worker.start()
     try:
-        report = run(spark, args.stage, args.output, config, active)
+        report = run(spark, args.stage, args.output, config, active, source=args.source, series_count=args.series,
+                     train_origins=args.origins, validation_origin=args.validation_origin, sequence=args.models,
+                     partitions=args.partitions, fuel_common=args.fuel_common)
         report["total_seconds_before_stop"] = monotonic() - start
     finally:
         stop.set()

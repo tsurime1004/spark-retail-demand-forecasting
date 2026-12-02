@@ -1,0 +1,13 @@
+{
+  "origin": "2016-03-27",
+  "rolling_origins": ["2015-09-27", "2015-12-27"],
+  "origin_count": 64,
+  "sample_seed": 42,
+  "series": {"B": 300, "C": 1525, "D": 3049, "E": 7623},
+  "candidates": {"1": {"maxIter": 10, "maxDepth": 3}, "2": {"maxIter": 10, "maxDepth": 4}, "3": {"maxIter": 20, "maxDepth": 3}, "4": {"maxIter": 20, "maxDepth": 4}},
+  "wape_tolerance_pp": 0.000001,
+  "max_run_seconds": 1800,
+  "max_feature_seconds": 900,
+  "max_model_seconds": 300,
+  "expansion_gate": {"max_driver_rss_gib": 10, "max_system_used_gib": 14, "max_training_stage_seconds": 600}
+}

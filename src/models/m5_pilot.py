@@ -1,11 +1,13 @@
 """Validation-only M5 forecasting with Spark MLlib."""
+from datetime import timedelta
 from math import isfinite
 
 from pyspark.ml import Pipeline
 from pyspark.ml.feature import SQLTransformer, StringIndexer, VectorAssembler
 from pyspark.sql import functions as F
 
-from src.features.m5_features import KEY, TEST, VALIDATION, split_violation
+from src.features.m5_features import KEY, VALIDATION, sensitivity_rows
+from src.models.m5_validation import check_origin, fold_violation
 from src.preprocessing.m5_etl import require_unique
 
 AUDIT_COLUMNS = {
@@ -35,10 +37,12 @@ def training_and_validation(frame):
     return frame.filter(F.col("split").isin("train", "validation"))
 
 
-def join_examples(features, labels, columns):
+def join_examples(features, labels, columns, validation_origin=VALIDATION, fuel_common=False):
     # Apply a positive split filter to both scans before joining or projecting the label.
     keys = [*KEY, "target_date", "split"]
     prefix = [*keys, "state_id", "cat_id", "baseline_sales", "baseline_reference_date"]
+    if fuel_common:
+        prefix.append("fuel_common_origin")
     features = training_and_validation(features).select(*dict.fromkeys([*prefix, *columns]))
     labels = training_and_validation(labels).select(*keys, "label_sales")
     count = require_unique(features, KEY, "features (train/validation)")
@@ -47,12 +51,12 @@ def join_examples(features, labels, columns):
     joined = features.join(labels, keys, "inner")
     if joined.count() != count:
         raise ValueError("Feature and label keys or dates do not match")
-    invalid = (split_violation() | F.col("target_date").isNull() | F.col("label_sales").isNull()
+    invalid = (fold_violation(validation_origin) | F.col("target_date").isNull() | F.col("label_sales").isNull()
                | (F.col("label_sales") < 0) | F.col("baseline_reference_date").isNull()
                | (F.col("baseline_reference_date") > F.col("origin_date")) | F.col("baseline_sales").isNull())
     if joined.filter(invalid).limit(1).count():
         raise ValueError("Invalid pilot dates, labels or baseline")
-    return joined
+    return sensitivity_rows(joined).drop("fuel_common_origin") if fuel_common else joined
 
 
 def fit_preprocessor(frame, categorical, fuel_nulls, max_bins):
@@ -76,10 +80,11 @@ def assembler(columns, categorical):
     return VectorAssembler(inputCols=inputs, outputCol="features", handleInvalid="error")
 
 
-def predictions(frame, raw_column):
+def predictions(frame, raw_column, validation_origin=VALIDATION):
     # Restrict scoring and artifacts to the single validation window.
-    frame = frame.filter((F.col("split") == "validation") & (F.col("origin_date") == F.lit(VALIDATION))
-                         & F.col("target_date").between(F.date_add(F.lit(VALIDATION), 1), F.lit(TEST)))
+    check_origin(validation_origin)
+    frame = frame.filter((F.col("split") == "validation") & (F.col("origin_date") == F.lit(validation_origin))
+                         & F.col("target_date").between(F.date_add(F.lit(validation_origin), 1), F.lit(validation_origin + timedelta(days=28))))
     return frame.select(*KEY, "target_date", "split", "state_id", "cat_id", "label_sales",
                         F.col(raw_column).cast("double").alias("raw_prediction")).withColumn(
         "prediction", F.when(F.col("raw_prediction").isNotNull(),
