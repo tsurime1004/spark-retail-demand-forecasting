@@ -2,6 +2,17 @@
 
 Apache Spark로 Walmart M5 일별 판매량에 기상, 경제지표, 휘발유 가격을 결합한다. 외부 변수가 판매량 예측 정확도에 추가 정보를 제공하는지 평가하고, 저장 형식, 조인, 파티션, 캐시 및 입력 규모가 Spark 처리 성능에 미치는 영향을 측정한다. 빅데이터 분산처리 시스템 과목의 기말 프로젝트이며 발표 시간은 3~4분이다.
 
+## Quick Start — Demo
+
+Python 3.12와 JDK 11을 권장한다. 체크아웃 루트에서 PySpark 의존성을 준비한 후 실행한다.
+
+```bash
+python -m pip install -r requirements.txt
+python -m scripts.run_demo
+```
+
+**SYNTHETIC DATA DEMO**는 생성한 합성 데이터로 Spark 변환·시점 조인·28일 예측·소규모 벤치마크를 실행한다. 필수 환경을 준비한 뒤에는 인터넷, 원본 데이터, API 인증 없이 실행된다. 결과는 `results/demo/<run_id>/`에 저장한다. [Windows·Linux 실행 안내 및 실측](docs/demo.md)
+
 ## 연구 질문
 
 1. 기상, 경제지표, 휘발유 가격을 각각 추가하거나 함께 사용할 때 기본 모델 대비 예측 오차가 어떻게 달라지는가?

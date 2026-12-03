@@ -257,3 +257,6 @@ derby.log
 *.crc
 _temporary/
 _SUCCESS
+
+# Demo-generated inputs, forecasts and logs
+/results/demo/
